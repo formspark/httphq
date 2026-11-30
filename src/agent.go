@@ -43,7 +43,6 @@ it.
 Captures are deleted after %[4]s and anyone with the URL can read them, so do not
 send anything secret through this endpoint.`
 
-// agentPrompt builds that text for one endpoint.
 func agentPrompt(endpointURL, apiURL string, requestsPerMinute int, retention time.Duration) string {
 	return fmt.Sprintf(agentPromptTemplate,
 		endpointURL, apiURL, requestsPerMinute, retentionPhrase(retention))

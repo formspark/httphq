@@ -171,7 +171,6 @@ func newApplication(config applicationConfig) *fiber.App {
 	return application
 }
 
-// sweepRetention drops every capture older than the retention window.
 func sweepRetention() {
 	database.DeleteOldRequests(context.Background(), time.Now().Add(-retentionWindow))
 }

@@ -12,7 +12,6 @@ bin
 *.db-shm
 *.db-wal
 
-# Test output
 coverage.out
 e2e/.cache
 e2e/blob-report
