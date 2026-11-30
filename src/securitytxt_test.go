@@ -3,11 +3,19 @@ package main
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRenderSecurityTxt(t *testing.T) {
+	t.Run("keeps the contact file current", func(t *testing.T) {
+		expires, err := time.Parse(time.RFC3339, securityTxtExpires)
+		require.NoError(t, err)
+		assert.True(t, expires.After(time.Now()), "security.txt has expired")
+	})
+
 	t.Run("is served as plain text", func(t *testing.T) {
 		response := get(t, "/.well-known/security.txt")
 
