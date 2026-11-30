@@ -40,7 +40,6 @@ while IFS= read -r path || [ -n "$path" ]; do
   fi
 done <.worktreeinclude
 
-# Sets KEY in .env, replacing its line or appending one.
 set_env() {
   # Printing records keeps an appended key separate even without a final newline.
   awk -v key="$1" -v value="$2" '
