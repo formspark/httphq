@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-    Sponsored by <a href="https://formspark.io">Formspark</a>, the simple & powerful form solution for developers.
+    Sponsored by <a href="https://formspark.io">Formspark</a>, a form solution for developers.
 </p>
 
 ## CI
@@ -28,18 +28,17 @@
 
 httphq is configured entirely through environment variables.
 
-| Variable          | Required | Default       | Secret | Notes                                                                                                                    |
-| ----------------- | -------- | ------------- | ------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `APPLICATION_ENV` | no       | `development` | no     | Set to `production` to bind all interfaces, raise the rate limit, and default logging to `info`.                         |
-| `LOG_LEVEL`       | no       | env-dependent | no     | Overrides the log level: `debug`, `info`, `warn`, or `error`.                                                            |
-| `PLATFORM`        | no       | `direct`      | no     | The hosting platform in front of httphq. Selects which header the real client IP is read from (see below).               |
-| `PORT`            | no       | `8080`        | no     | The port to listen on, from 1 to 65535. The image exposes 8080.                                                          |
-| `DATABASE_PATH`   | no       | `local.db`    | no     | SQLite filename. The parent directory must exist and allow writes. Use an ephemeral mount to preserve capture retention. |
+| Variable          | Required | Default       | Secret | Notes                                                                                                      |
+| ----------------- | -------- | ------------- | ------ | ---------------------------------------------------------------------------------------------------------- |
+| `APPLICATION_ENV` | no       | `development` | no     | Set to `production` to bind all interfaces, apply production rate limits, and default logging to `info`.   |
+| `LOG_LEVEL`       | no       | env-dependent | no     | Overrides the log level: `debug`, `info`, `warn`, or `error`.                                              |
+| `PLATFORM`        | no       | `direct`      | no     | The hosting platform in front of httphq. Selects which header the real client IP is read from (see below). |
+| `PORT`            | no       | `8080`        | no     | The port to listen on, from 1 to 65535. The image exposes 8080.                                            |
+| `DATABASE_PATH`   | no       | `local.db`    | no     | SQLite filename. Its parent directory must exist and be writable.                                          |
 
-For a read-only container filesystem, mount an ephemeral writable directory at
-`/data`, set `DATABASE_PATH=/data/local.db`, and set `TMPDIR=/data`. The process
-user must own the directory. SQLite stores its database, WAL, SHM and temporary
-files there. Do not mount over `/app`, which holds the binary and assets.
+For a read-only container, mount ephemeral storage at `/data`, grant UID 1001
+write access, and set `DATABASE_PATH=/data/local.db` and `TMPDIR=/data`. Do not
+mount over `/app`, which holds the binary and assets.
 
 ### `PLATFORM`
 
