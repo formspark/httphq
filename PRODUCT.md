@@ -100,8 +100,9 @@ Technical constraints:
 
 - Retention is 4 hours; a sweep runs at startup and every 5 minutes after. An
   open page drops captures from its own list as they age out.
-- Storage is SQLite on the container's writable layer. Capture history is lost
-  on restart, by design. No durable store, no migration path.
+- Storage is SQLite on the container's writable layer or an ephemeral mount.
+  Capture history is lost when that storage is replaced, by design. No durable
+  store, no migration path.
 - Request body limit is 1 MiB.
 - The request list returns at most 128 requests: newest first when asked
   without a cursor, oldest first when asked with one, so a poller drains a
@@ -156,7 +157,7 @@ security or compliance certification.
    paid tier. Design and feature decisions may not assume a logged-in user or a
    future one.
 3. **Ephemeral is the product, not a limitation.** Short retention and loss on
-   restart are deliberate. Do not design toward archives, history, or durable
+   storage replacement are deliberate. Do not design toward archives, history, or durable
    storage.
 4. **Show their traffic, not ours.** Infrastructure and vendor noise stays
    hidden; what is displayed should be what the client actually sent.

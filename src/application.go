@@ -40,7 +40,8 @@ const (
 	// written, and the busy timeout rides out the lock one writer takes rather
 	// than failing the other. The driver reads only `_pragma` keys, so a
 	// setting spelled any other way is silently ignored.
-	databaseDSN = "file:local.db?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	databaseOptions = "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	databaseDSN     = "file:local.db?" + databaseOptions
 
 	// A connection that never finishes its request, never reads its response
 	// or sits idle on keep-alive would otherwise hold its slot and any buffered
@@ -275,8 +276,9 @@ func main() {
 		"platform", os.Getenv("PLATFORM"), "ip_header", currentPlatform.ipHeader)
 
 	port, err := listenPort(os.Getenv("PORT"))
-	if err != nil {
-		exit("cannot read the port", err)
+	dsn, databaseErr := configuredDatabaseDSN(os.Getenv("DATABASE_PATH"))
+	if err = errors.Join(err, databaseErr); err != nil {
+		exit("cannot read configuration", err)
 	}
 	// tcp4 is the network Fiber's own listener defaults to.
 	address := listenAddress(port)
@@ -289,7 +291,7 @@ func main() {
 	// Kubernetes sends SIGTERM before it kills a pod. Without the handler the
 	// process dies on the spot and takes every request in flight with it.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	err = run(ctx, listener, databaseDSN, applicationConfig{
+	err = run(ctx, listener, dsn, applicationConfig{
 		viewsDir:  "./src/views",
 		publicDir: "./public",
 		registry:  newSocketRegistry(),

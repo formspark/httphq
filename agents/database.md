@@ -23,7 +23,8 @@ batch related lookups rather than reading one row per item.
 
 ## Captured data is ephemeral
 
-SQLite writes to the container's writable layer, so capture history is lost on
-restart. That is a product decision, recorded in PRODUCT.md under Technical
+SQLite defaults to the container's writable layer. `DATABASE_PATH` can select
+a file on an ephemeral writable mount for a read-only root filesystem. Capture
+history is lost when that storage is replaced. That is a product decision, recorded in PRODUCT.md under Technical
 constraints and Product Principles: there is no durable store and no migration
 path.
