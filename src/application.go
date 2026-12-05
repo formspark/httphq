@@ -36,13 +36,6 @@ const (
 	retentionWindow = 4 * time.Hour
 	retentionSweep  = "*/5 * * * *"
 
-	// WAL lets the retention sweep and the listings read while captures are
-	// written, and the busy timeout rides out the lock one writer takes rather
-	// than failing the other. The driver reads only `_pragma` keys, so a
-	// setting spelled any other way is silently ignored.
-	databaseOptions = "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
-	databaseDSN     = "file:local.db?" + databaseOptions
-
 	// A connection that never finishes its request, never reads its response
 	// or sits idle on keep-alive would otherwise hold its slot and any buffered
 	// response for as long as it likes: the limiter only sees parsed requests.

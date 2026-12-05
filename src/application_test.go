@@ -13,10 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"httphq/src/database"
 )
@@ -163,29 +161,6 @@ func TestNewApplicationRecovers(t *testing.T) {
 		captureLogs(t)
 
 		assert.Equal(t, http.StatusInternalServerError, get(t, "/api/debug").StatusCode)
-	})
-}
-
-func TestDatabaseDSN(t *testing.T) {
-	// The driver reads only `_pragma` keys and ignores anything else in the
-	// DSN, so the settings are asserted on the store it actually opens.
-	t.Run("opens the store with the settings it names", func(t *testing.T) {
-		dsn := strings.Replace(databaseDSN, "local.db", filepath.Join(t.TempDir(), "local.db"), 1)
-		db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-		require.NoError(t, err)
-		pool, err := db.DB()
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = pool.Close() })
-
-		var journalMode string
-		var busyTimeout, synchronous int
-		require.NoError(t, db.Raw("PRAGMA journal_mode").Scan(&journalMode).Error)
-		require.NoError(t, db.Raw("PRAGMA busy_timeout").Scan(&busyTimeout).Error)
-		require.NoError(t, db.Raw("PRAGMA synchronous").Scan(&synchronous).Error)
-
-		assert.Equal(t, "wal", journalMode, "readers must not block capture writes")
-		assert.Equal(t, 5000, busyTimeout)
-		assert.Equal(t, 1, synchronous, "NORMAL")
 	})
 }
 

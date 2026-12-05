@@ -12,9 +12,10 @@ URLs), `capture.go` (the capture handler), `api.go` (the JSON API and the health
 check), `pages.go` (page rendering), `agent.go` (the prompt an endpoint page
 hands to a coding agent), `llms.go` (the `/llms.txt` summary, built from the
 same constants), `securitytxt.go` (the `/.well-known/security.txt` contact
-file), `assets.go` (content-hashed asset URLs), `security.go`
-(CSP and security headers), `sockets.go` (the live feed), `requestlog.go`
-(correlation IDs and the access log).
+file), `database_config.go` (the store's DSN and the `DATABASE_PATH` checks),
+`assets.go` (content-hashed asset URLs), `security.go` (CSP and security
+headers), `sockets.go` (the live feed), `requestlog.go` (correlation IDs and the
+access log).
 
 Two subpackages sit beneath it: `database` (the SQLite connection) and
 `logging` (the slog handler and its sensitive-key redaction). `styles` and
