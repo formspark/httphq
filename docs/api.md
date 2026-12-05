@@ -105,7 +105,8 @@ before the first request has something to advance from.
   page loads, captures and API calls share one budget. An IPv6 client is
   counted by its `/64`. The recommended 2 second poll is 30 a minute, which
   leaves room for the traffic under test.
-- **4 hour retention.** Captures are deleted after that, and when ephemeral storage is replaced.
+- **4 hour retention.** Captures are deleted after that, and when ephemeral
+  storage is replaced.
 
 Anyone holding an endpoint's URL can read everything sent to it. Nothing secret
 should go through one.

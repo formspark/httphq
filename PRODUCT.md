@@ -157,8 +157,8 @@ security or compliance certification.
    paid tier. Design and feature decisions may not assume a logged-in user or a
    future one.
 3. **Ephemeral is the product, not a limitation.** Short retention and loss on
-   storage replacement are deliberate. Do not design toward archives, history, or durable
-   storage.
+   storage replacement are deliberate. Do not design toward archives, history,
+   or durable storage.
 4. **Show their traffic, not ours.** Infrastructure and vendor noise stays
    hidden; what is displayed should be what the client actually sent.
 5. **Serve the first-timer and the regular in one surface.** The fast path must

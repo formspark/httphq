@@ -25,6 +25,6 @@ batch related lookups rather than reading one row per item.
 
 SQLite defaults to the container's writable layer. `DATABASE_PATH` can select
 a file on an ephemeral writable mount for a read-only root filesystem. Capture
-history is lost when that storage is replaced. That is a product decision, recorded in PRODUCT.md under Technical
-constraints and Product Principles: there is no durable store and no migration
-path.
+history is lost when that storage is replaced. That is a product decision,
+recorded in PRODUCT.md under Technical constraints and Product Principles:
+there is no durable store and no migration path.
