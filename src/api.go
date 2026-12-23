@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -22,6 +26,16 @@ const requestPageSize = 128
 // budget and reports more to come; it always holds at least one capture, so a
 // cursored poller can never stall behind a capture larger than the budget.
 const listingByteBudget = 4 << 20
+
+// searchLimit bounds a search term, in characters. A term is compared at every
+// position of every stored body, so its cost grows with its length: at this
+// limit the worst term takes about 0.3s over one body of bodyLimit.
+const searchLimit = 128
+
+// listingTimeout bounds the queries behind one listing. The database notices it
+// between captures, not in the middle of comparing one, which is why the search
+// term needs a limit of its own.
+const listingTimeout = 5 * time.Second
 
 // version is the build the binary came from, set at link time from APP_VERSION
 // (see the build script and the Dockerfile). A binary built without it reports
@@ -100,6 +114,34 @@ func encodedSize(request database.Request) int {
 	return len(encoded)
 }
 
+// listingQuery is what a caller narrows a listing by.
+type listingQuery struct {
+	search string
+	since  time.Time
+}
+
+// parseListingQuery reads the search and the cursor. Its error is a sentence
+// for the caller.
+func parseListingQuery(c fiber.Ctx) (listingQuery, error) {
+	query := listingQuery{search: c.Query("search")}
+	if utf8.RuneCountInString(query.search) > searchLimit {
+		return query, fmt.Errorf("search must be at most %d characters", searchLimit)
+	}
+	raw := c.Query("since")
+	if raw == "" {
+		return query, nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		// Rejected rather than ignored. Falling back to the full window
+		// would make a poller reprocess its whole history while looking
+		// like a successful call.
+		return query, errors.New("since must be an RFC 3339 timestamp")
+	}
+	query.since = parsed.UTC()
+	return query, nil
+}
+
 // handleListRequests returns a window of an endpoint's captures, narrowed by
 // the search and by an optional `since` cursor. `total` is what the endpoint
 // holds regardless of search, cursor or window, so the page can say what a
@@ -117,31 +159,30 @@ func handleListRequests(c fiber.Ctx) error {
 	// inside the next cursor window rather than into the gap between the two.
 	queryStart := time.Now().UTC()
 
-	var since time.Time
-	if raw := c.Query("since"); raw != "" {
-		parsed, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
-			// Rejected rather than ignored. Falling back to the full window
-			// would make a poller reprocess its whole history while looking
-			// like a successful call.
-			return c.Status(http.StatusBadRequest).
-				JSON(fiber.Map{"error": "since must be an RFC 3339 timestamp"})
-		}
-		since = parsed.UTC()
+	query, err := parseListingQuery(c)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	stored := database.GetRequestsForEndpointID(
-		c.Context(), endpointID, c.Query("search"), since, requestPageSize)
-	requests := withinBudget(stored)
+	ctx, cancel := context.WithTimeout(c.Context(), listingTimeout)
+	defer cancel()
+	// Encoding never shrinks a body, so the page the database picks by stored
+	// size always holds the one withinBudget cuts by encoded size.
+	stored, err := database.GetRequestsForEndpointID(ctx, endpointID, query.search, query.since,
+		database.Window{Limit: requestPageSize, BodyBudget: listingByteBudget})
+	if err != nil {
+		return fiber.ErrServiceUnavailable
+	}
+	requests := withinBudget(stored.Requests)
 
 	return c.JSON(fiber.Map{
 		"requests": requests,
 		"total":    database.CountRequestsForEndpointID(c.Context(), endpointID),
-		"cursor":   nextCursor(requests, queryStart, since).Format(time.RFC3339Nano),
+		"cursor":   nextCursor(requests, queryStart, query.since).Format(time.RFC3339Nano),
 		// A full page, or one cut short by the byte budget, means a burst is
 		// still draining, so the caller should come straight back rather than
 		// sleeping through the backlog.
-		"hasMore": len(stored) == requestPageSize || len(requests) < len(stored),
+		"hasMore": stored.Matched == requestPageSize || len(requests) < stored.Matched,
 	})
 }
 

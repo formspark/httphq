@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/atrox/haikunatorgo/v2"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/compress"
 	"github.com/gofiber/fiber/v3/middleware/limiter"
@@ -154,7 +153,7 @@ func newApplication(config applicationConfig) *fiber.App {
 	application.Add(readMethods, "/.well-known/security.txt", renderSecurityTxt)
 	notFound := renderNotFound(assets)
 	application.Add(readMethods, "/:endpoint", requireValidEndpointPage(notFound), renderEndpoint(assets))
-	application.Post("/endpoint", createEndpoint(haikunator.New()))
+	application.Post("/endpoint", createEndpoint(newIDMaker()))
 
 	// Prefix-matched so everything after the endpoint ID is captured as the
 	// request path, and method-agnostic because any method is a valid capture.

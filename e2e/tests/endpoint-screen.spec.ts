@@ -798,6 +798,36 @@ test.describe("Endpoint screen", () => {
       await expect(requestCards(page)).toHaveCount(1);
     });
 
+    test("a search the server could not answer is reported, not shown as a result", async ({
+      page,
+      request,
+    }) => {
+      await send(request, endpointUrl, { data: "x" });
+      await expect(requestCards(page)).toHaveCount(1);
+      const failing = "**/requests?search=slow";
+      await page.route(failing, (route) =>
+        route.fulfill({ status: 400, json: { error: "refused" } }),
+      );
+
+      await searchBox(page).fill("slow");
+      await expect(page.getByTestId("search-failed")).toBeVisible();
+      await expect(requestCards(page)).toHaveCount(0);
+      await expect(page.getByTestId("empty-filtered")).toHaveCount(0);
+
+      await page.unroute(failing);
+      await page.getByTestId("retry-search").click();
+      await expect(page.getByTestId("empty-filtered")).toBeVisible();
+    });
+
+    test("the search box stops at the longest term the server accepts", async ({
+      page,
+    }) => {
+      await searchBox(page).click();
+      await page.keyboard.insertText("a".repeat(200));
+
+      await expect(searchBox(page)).toHaveValue("a".repeat(128));
+    });
+
     // Delete-all clears the endpoint, not the filtered view its neighbour
     // copies, so its count stays the whole stream.
     test("the delete-all count is the whole stream, not the filtered view", async ({

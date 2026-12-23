@@ -68,6 +68,8 @@
       // False until the first fetch settles. Before then an empty list means
       // "not known yet", not "nothing captured".
       loaded: false,
+      // The search did not answer, so an empty view does not mean no matches.
+      searchFailed: false,
       search: "",
       methodFilter: "",
 
@@ -105,16 +107,30 @@
         const url = this.requestsUrl(
           `?search=${encodeURIComponent(this.search)}`,
         );
-        return fetch(url)
-          .then((r) => r.json())
-          .then((d) => {
-            this.requests = (d.requests || []).map(transformRequest);
-            this.total = d.total ?? this.requests.length;
-          })
-          .catch((err) => console.error(err))
-          .finally(() => {
-            this.loaded = true;
-          });
+        return (
+          fetch(url)
+            .then((r) => {
+              if (!r.ok) throw new Error(`listing failed: ${r.status}`);
+              return r.json();
+            })
+            .then((d) => {
+              this.requests = (d.requests || []).map(transformRequest);
+              this.total = d.total ?? this.requests.length;
+              this.searchFailed = false;
+            })
+            // A failed search clears the list: the captures on screen answered
+            // the previous one, and beside the new term they would read as
+            // matches.
+            .catch((err) => {
+              console.error(err);
+              if (!this.search) return;
+              this.requests = [];
+              this.searchFailed = true;
+            })
+            .finally(() => {
+              this.loaded = true;
+            })
+        );
       },
 
       addRequest(request) {
@@ -242,8 +258,13 @@
       // panel that asserts the first while the second is true tells the user
       // their traffic never landed.
       get streamState() {
-        if (this.store.visibleRequests.length > 0) return "list";
+        return this.store.visibleRequests.length > 0 ? "list" : this.emptyState;
+      },
+
+      // Why there is nothing to list, most basic reason first.
+      get emptyState() {
         if (!this.store.loaded) return "loading";
+        if (this.store.searchFailed) return "search-failed";
         if (this.store.filtered) return "filtered";
         return "waiting";
       },
