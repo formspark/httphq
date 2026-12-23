@@ -42,8 +42,6 @@ const config = defineConfig({
         // the coverage one-liners in package.json call. None comes from npm.
         "go",
         "gofmt",
-        "awk",
-        "tail",
         // `check:typos` runs typos through uv, a documented prerequisite.
         "uvx",
         // ImageMagick, used by the social-card script.
