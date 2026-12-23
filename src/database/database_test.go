@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -82,6 +83,18 @@ func storeRequest(t *testing.T, uuid string, options ...requestOption) database.
 	return request
 }
 
+// window bounds a page by count alone, for the tests that are not about bodies.
+func window(limit int) database.Window {
+	return database.Window{Limit: limit, BodyBudget: math.MaxInt}
+}
+
+func listed(t *testing.T, endpointID, search string, since time.Time, limit int) []database.Request {
+	t.Helper()
+	page, err := database.GetRequestsForEndpointID(t.Context(), endpointID, search, since, window(limit))
+	require.NoError(t, err)
+	return page.Requests
+}
+
 func TestConnect(t *testing.T) {
 	t.Run("migrates every table the application needs", func(t *testing.T) {
 		freshDB(t)
@@ -121,10 +134,10 @@ func TestClose(t *testing.T) {
 	})
 }
 
-// Every operation answers with a zero value rather than an error, because the
-// caller is a request handler that still has to respond. That makes a broken
-// store indistinguishable from an empty one at every call site, so the log line
-// is the only report there is and it has to be there.
+// A count answers with zero rather than an error, because the caller is a request
+// handler that still has to respond. That makes a broken store indistinguishable
+// from an empty one there, so the log line is the only report there is and it
+// has to be there. A listing also returns its error.
 func TestBrokenStore(t *testing.T) {
 	t.Run("a failed query answers empty and reports itself to the logs", func(t *testing.T) {
 		freshDB(t)
@@ -135,14 +148,15 @@ func TestBrokenStore(t *testing.T) {
 		assert.Contains(t, logs.String(), "count requests failed")
 	})
 
-	t.Run("a failed listing answers with no requests at all", func(t *testing.T) {
+	t.Run("a failed listing returns the error and no requests at all", func(t *testing.T) {
 		freshDB(t)
 		logs := captureLogs(t)
 		require.NoError(t, database.DB.Migrator().DropTable(&database.Request{}))
 
-		listed := database.GetRequestsForEndpointID(t.Context(), "any-endpoint", "", time.Time{}, 10)
+		listed, err := database.GetRequestsForEndpointID(t.Context(), "any-endpoint", "", time.Time{}, window(10))
 
-		assert.Empty(t, listed, "a caller must not be handed a half-read page")
+		require.Error(t, err, "an empty page would move a poller past captures it never saw")
+		assert.Empty(t, listed.Requests, "a caller must not be handed a half-read page")
 		assert.Contains(t, logs.String(), "get requests failed")
 		assert.NotContains(t, logs.String(), "any-endpoint",
 			"endpoint IDs grant access to captured requests")
@@ -227,7 +241,7 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 		freshDB(t)
 
 		assert.Equal(t, []database.Request{},
-			database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 32))
+			listed(t, "test-id", "", time.Time{}, 32))
 	})
 
 	t.Run("round-trips every stored field", func(t *testing.T) {
@@ -238,7 +252,7 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 			withHeaders(`{ "Test": "Test-Header-1" }`),
 			withQueryString("a=1"))
 
-		items := database.GetRequestsForEndpointID(t.Context(), stored.EndpointID, "", time.Time{}, 1)
+		items := listed(t, stored.EndpointID, "", time.Time{}, 1)
 
 		assert.Len(t, items, 1)
 		assert.Equal(t, stored.UUID, items[0].UUID)
@@ -259,7 +273,7 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 		storeRequest(t, "uuid-2", withEndpointID("wanted"))
 		storeRequest(t, "uuid-3", withEndpointID("other"))
 
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "wanted", "", time.Time{}, 32), 2)
+		assert.Len(t, listed(t, "wanted", "", time.Time{}, 32), 2)
 	})
 
 	t.Run("orders newest first", func(t *testing.T) {
@@ -268,7 +282,7 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 		storeRequest(t, "uuid-1", withBody("older"))
 		storeRequest(t, "uuid-2", withBody("newer"))
 
-		items := database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 32)
+		items := listed(t, "test-id", "", time.Time{}, 32)
 
 		assert.Equal(t, "newer", items[0].Body)
 		assert.Equal(t, "older", items[1].Body)
@@ -280,7 +294,7 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 		storeRequest(t, "uuid-1")
 		storeRequest(t, "uuid-2")
 
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 1), 1)
+		assert.Len(t, listed(t, "test-id", "", time.Time{}, 1), 1)
 	})
 
 	t.Run("an empty search applies no filtering", func(t *testing.T) {
@@ -289,7 +303,7 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 		storeRequest(t, "uuid-1", withBody("alpha"))
 		storeRequest(t, "uuid-2", withBody("beta"))
 
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 32), 2)
+		assert.Len(t, listed(t, "test-id", "", time.Time{}, 32), 2)
 	})
 
 	t.Run("searches the body", func(t *testing.T) {
@@ -298,8 +312,8 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 		storeRequest(t, "uuid-1", withBody("test-body-1"))
 		storeRequest(t, "uuid-2", withBody("test-body-2"))
 
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "test-body", time.Time{}, 32), 2)
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "test-body-1", time.Time{}, 32), 1)
+		assert.Len(t, listed(t, "test-id", "test-body", time.Time{}, 32), 2)
+		assert.Len(t, listed(t, "test-id", "test-body-1", time.Time{}, 32), 1)
 	})
 
 	t.Run("searches the headers", func(t *testing.T) {
@@ -308,8 +322,8 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 		storeRequest(t, "uuid-1", withHeaders(`{ "Test": "Test-Header-1" }`))
 		storeRequest(t, "uuid-2", withHeaders(`{ "Test": "Test-Header-2" }`))
 
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "Test-Header", time.Time{}, 32), 2)
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "Test-Header-1", time.Time{}, 32), 1)
+		assert.Len(t, listed(t, "test-id", "Test-Header", time.Time{}, 32), 2)
+		assert.Len(t, listed(t, "test-id", "Test-Header-1", time.Time{}, 32), 1)
 	})
 
 	t.Run("searches the query string", func(t *testing.T) {
@@ -318,8 +332,8 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 		storeRequest(t, "uuid-1", withQueryString("event=charge.succeeded"))
 		storeRequest(t, "uuid-2", withQueryString("event=charge.failed"))
 
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "event=charge", time.Time{}, 32), 2)
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "charge.failed", time.Time{}, 32), 1)
+		assert.Len(t, listed(t, "test-id", "event=charge", time.Time{}, 32), 2)
+		assert.Len(t, listed(t, "test-id", "charge.failed", time.Time{}, 32), 1)
 	})
 
 	t.Run("a search that matches nothing returns an empty slice", func(t *testing.T) {
@@ -327,7 +341,7 @@ func TestGetRequestsForEndpointID(t *testing.T) {
 
 		storeRequest(t, "uuid-1", withBody("alpha"))
 
-		assert.Empty(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "no-such-term", time.Time{}, 32))
+		assert.Empty(t, listed(t, "test-id", "no-such-term", time.Time{}, 32))
 	})
 }
 
@@ -351,7 +365,7 @@ func drainWithCursor(t *testing.T, endpointID string, cursor time.Time, limit in
 	var seen []string
 	calls := 0
 	for {
-		page := database.GetRequestsForEndpointID(t.Context(), endpointID, "", cursor, limit)
+		page := listed(t, endpointID, "", cursor, limit)
 		if len(page) == 0 {
 			return seen, calls
 		}
@@ -375,7 +389,7 @@ func TestGetRequestsForEndpointIDSince(t *testing.T) {
 		storeRequest(t, "on-the-cursor", withCreatedAt(base))
 		storeRequest(t, "after", withCreatedAt(at(time.Minute)))
 
-		items := database.GetRequestsForEndpointID(t.Context(), "test-id", "", base, 32)
+		items := listed(t, "test-id", "", base, 32)
 
 		assert.Equal(t, []string{"after"}, uuidsOf(items))
 	})
@@ -387,7 +401,7 @@ func TestGetRequestsForEndpointIDSince(t *testing.T) {
 		storeRequest(t, "first", withCreatedAt(at(time.Minute)))
 		storeRequest(t, "second", withCreatedAt(at(2*time.Minute)))
 
-		items := database.GetRequestsForEndpointID(t.Context(), "test-id", "", base, 32)
+		items := listed(t, "test-id", "", base, 32)
 
 		assert.Equal(t, []string{"first", "second", "third"}, uuidsOf(items))
 	})
@@ -398,7 +412,7 @@ func TestGetRequestsForEndpointIDSince(t *testing.T) {
 		storeRequest(t, "older", withCreatedAt(at(time.Minute)))
 		storeRequest(t, "newer", withCreatedAt(at(2*time.Minute)))
 
-		items := database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 32)
+		items := listed(t, "test-id", "", time.Time{}, 32)
 
 		assert.Equal(t, []string{"newer", "older"}, uuidsOf(items))
 	})
@@ -409,7 +423,7 @@ func TestGetRequestsForEndpointIDSince(t *testing.T) {
 		storeRequest(t, "older", withCreatedAt(at(time.Minute)))
 		storeRequest(t, "newer", withCreatedAt(at(2*time.Minute)))
 
-		assert.Len(t, database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 1), 1)
+		assert.Len(t, listed(t, "test-id", "", time.Time{}, 1), 1)
 	})
 
 	t.Run("the search and the cursor compose", func(t *testing.T) {
@@ -419,7 +433,7 @@ func TestGetRequestsForEndpointIDSince(t *testing.T) {
 		storeRequest(t, "new-miss", withBody("beta"), withCreatedAt(at(time.Minute)))
 		storeRequest(t, "new-match", withBody("alpha"), withCreatedAt(at(2*time.Minute)))
 
-		items := database.GetRequestsForEndpointID(t.Context(), "test-id", "alpha", base, 32)
+		items := listed(t, "test-id", "alpha", base, 32)
 
 		assert.Equal(t, []string{"new-match"}, uuidsOf(items))
 	})
@@ -430,7 +444,7 @@ func TestGetRequestsForEndpointIDSince(t *testing.T) {
 		storeRequest(t, "wanted", withCreatedAt(at(time.Minute)))
 		storeRequest(t, "other", withEndpointID("other-id"), withCreatedAt(at(time.Minute)))
 
-		items := database.GetRequestsForEndpointID(t.Context(), "test-id", "", base, 32)
+		items := listed(t, "test-id", "", base, 32)
 
 		assert.Equal(t, []string{"wanted"}, uuidsOf(items))
 	})
@@ -462,13 +476,63 @@ func TestGetRequestsForEndpointIDSince(t *testing.T) {
 	})
 }
 
+func TestGetRequestsForEndpointIDWindow(t *testing.T) {
+	stored := func(t *testing.T, bodies ...string) {
+		t.Helper()
+		freshDB(t)
+		for i, body := range bodies {
+			storeRequest(t, fmt.Sprintf("capture-%d", i), withBody(body))
+		}
+	}
+	page := func(t *testing.T, budget int) database.Page {
+		t.Helper()
+		page, err := database.GetRequestsForEndpointID(t.Context(), "test-id", "",
+			time.Unix(0, 0), database.Window{Limit: 10, BodyBudget: budget})
+		require.NoError(t, err)
+		return page
+	}
+
+	t.Run("bodies that exactly fill the budget are all returned", func(t *testing.T) {
+		stored(t, "12345", "12345", "1")
+
+		assert.Equal(t, []string{"capture-0", "capture-1"}, uuidsOf(page(t, 10).Requests))
+		assert.Equal(t, 3, page(t, 10).Matched, "the caller has to know the page was cut")
+	})
+
+	t.Run("a first capture over the budget is returned on its own", func(t *testing.T) {
+		stored(t, "12345", "1")
+
+		assert.Equal(t, []string{"capture-0"}, uuidsOf(page(t, 2).Requests))
+	})
+
+	// SQLite's length stops at a NUL and counts characters, so a size taken from
+	// it would let a page of such bodies past the budget.
+	t.Run("a body is sized in bytes, past any NUL", func(t *testing.T) {
+		stored(t, "\x00\x00\x00\x00", "é", "1")
+
+		assert.Equal(t, []string{"capture-0", "capture-1"}, uuidsOf(page(t, 6).Requests))
+		assert.Equal(t, []string{"capture-0"}, uuidsOf(page(t, 5).Requests))
+	})
+
+	t.Run("a context that has ended fails the listing", func(t *testing.T) {
+		stored(t, "body")
+		captureLogs(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		_, err := database.GetRequestsForEndpointID(ctx, "test-id", "", time.Time{}, window(10))
+
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+}
+
 func TestCreateRequest(t *testing.T) {
 	t.Run("stores a retrievable request stamped with the current time", func(t *testing.T) {
 		freshDB(t)
 
 		storeRequest(t, "test-uuid")
 
-		items := database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 1)
+		items := listed(t, "test-id", "", time.Time{}, 1)
 
 		assert.Equal(t, "test-uuid", items[0].UUID)
 		assert.Equal(t, time.Now().UTC().Format(time.ANSIC), items[0].CreatedAt.UTC().Format(time.ANSIC))
@@ -486,7 +550,7 @@ func TestCreateRequest(t *testing.T) {
 
 		storeRequest(t, "zoned-uuid", withCreatedAt(stamp))
 
-		items := database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 1)
+		items := listed(t, "test-id", "", time.Time{}, 1)
 
 		assert.Equal(t, time.UTC, items[0].CreatedAt.Location())
 		assert.True(t, stamp.Equal(items[0].CreatedAt), "the instant must survive the conversion")
@@ -504,7 +568,7 @@ func TestDeleteRequestsForEndpointID(t *testing.T) {
 
 		assert.Equal(t, int64(1), database.CountRequests(t.Context()))
 		assert.Equal(t, "keep-id",
-			database.GetRequestsForEndpointID(t.Context(), "keep-id", "", time.Time{}, 1)[0].EndpointID)
+			listed(t, "keep-id", "", time.Time{}, 1)[0].EndpointID)
 	})
 }
 
@@ -519,7 +583,7 @@ func TestDeleteRequestForUUID(t *testing.T) {
 
 		assert.Equal(t, int64(1), database.CountRequests(t.Context()))
 		assert.Equal(t, "keep-uuid",
-			database.GetRequestsForEndpointID(t.Context(), "test-id", "", time.Time{}, 1)[0].UUID)
+			listed(t, "test-id", "", time.Time{}, 1)[0].UUID)
 	})
 }
 

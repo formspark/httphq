@@ -688,6 +688,13 @@ empty filter result appear only once the stream has loaded. On a slow
 connection this is what keeps an endpoint full of captures from saying it is
 waiting for its first one.
 
+### Search Failed State
+
+When a search does not answer, the stream shows a panel reading _Could not
+search requests._ with a line suggesting a shorter search and a secondary _Try
+again_ button. It replaces the list: the captures that were on screen answered a
+different search. The border is solid, because dashed means correctly empty.
+
 ### Liveness Indicator
 
 When a request arrives while the tab is hidden, the count is prefixed to the

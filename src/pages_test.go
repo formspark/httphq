@@ -7,7 +7,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/atrox/haikunatorgo/v2"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -320,7 +319,7 @@ func TestIDMaker(t *testing.T) {
 	// not safe for concurrent use. Run under -race, an unguarded draw is
 	// reported here.
 	t.Run("concurrent draws are safe", func(t *testing.T) {
-		ids := &idMaker{haikunator: haikunator.New()}
+		ids := newIDMaker()
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
@@ -330,5 +329,21 @@ func TestIDMaker(t *testing.T) {
 			})
 		}
 		wg.Wait()
+	})
+
+	// A source that can be put back in a known state repeats itself from there,
+	// which is what would let a caller work out the IDs handed to others.
+	t.Run("seeding the generator does not make its IDs repeat", func(t *testing.T) {
+		ids := newIDMaker()
+		drawAfterSeeding := func() []string {
+			ids.haikunator.Random.Seed(1)
+			return []string{ids.next(), ids.next(), ids.next()}
+		}
+
+		assert.NotEqual(t, drawAfterSeeding(), drawAfterSeeding())
+	})
+
+	t.Run("an ID is two words and four digits", func(t *testing.T) {
+		assert.Regexp(t, `^[a-z]+-[a-z]+-[0-9]{4}$`, newIDMaker().next())
 	})
 }

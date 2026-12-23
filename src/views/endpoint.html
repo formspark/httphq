@@ -311,6 +311,7 @@
       id="search-input"
       data-test="search-input"
       type="search"
+      maxlength="{{.SearchLimit}}"
       x-model.debounce="$store.main.search"
       placeholder="Search headers, query string, and body..."
       class="field min-w-0 basis-full order-last sm:order-none sm:basis-0 sm:flex-1"
@@ -332,6 +333,23 @@
     <template x-if="streamState === 'loading'">
       <div data-test="stream-loading" class="stream-state text-sm">
         Loading requests…
+      </div>
+    </template>
+
+    <!-- Search failed: the server did not answer, so the page cannot say whether
+         anything matches. -->
+    <template x-if="streamState === 'search-failed'">
+      <div data-test="search-failed" class="panel stream-state">
+        <p class="text-base text-neutral-900">Could not search requests.</p>
+        <p class="mt-2 text-sm">A shorter search may help.</p>
+        <button
+          type="button"
+          data-test="retry-search"
+          @click="$store.main.fetchRequests()"
+          class="btn btn-secondary mt-4"
+        >
+          Try again
+        </button>
       </div>
     </template>
 

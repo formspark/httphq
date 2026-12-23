@@ -1,9 +1,12 @@
 package main
 
 import (
+	cryptorand "crypto/rand"
+	"encoding/binary"
 	"html/template"
 	"log/slog"
 	"maps"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"slices"
@@ -168,6 +171,7 @@ func renderEndpoint(assets *assetIndex) fiber.Handler {
 			// The page drops captures from its own list once they age out, so it
 			// needs the window as a number rather than as the prose it renders.
 			"RetentionSeconds": int(retentionWindow.Seconds()),
+			"SearchLimit":      searchLimit,
 			// Rendered rather than written by hand so the prompt quotes this
 			// deployment's own URLs and the limits actually in force.
 			"AgentPrompt": agentPrompt(
@@ -247,12 +251,34 @@ func renderNotFound(assets *assetIndex) fiber.Handler {
 	}
 }
 
+// cryptoSource feeds math/rand from the operating system's secure generator. A
+// seeded source has few enough states that a caller can recover the state from
+// IDs it was given and then predict everyone else's.
+type cryptoSource struct{}
+
+func (cryptoSource) Uint64() uint64 {
+	var b [8]byte
+	// Never fails: crypto/rand ends the process rather than return an error.
+	_, _ = cryptorand.Read(b[:])
+	return binary.NativeEndian.Uint64(b[:])
+}
+
+func (s cryptoSource) Int63() int64 { return int64(s.Uint64() >> 1) }
+
+// Seed does nothing: there is no state to set.
+func (cryptoSource) Seed(int64) {}
+
 // idMaker hands out endpoint IDs from one generator to concurrent requests. A
-// Haikunator's random source is not safe for concurrent use: two requests
-// minting at once can corrupt its state and panic, so every draw holds the lock.
+// rand.Rand is not safe for concurrent use, so every draw holds the lock.
 type idMaker struct {
 	mu         sync.Mutex
 	haikunator *haikunator.Haikunator
+}
+
+func newIDMaker() *idMaker {
+	generator := haikunator.New()
+	generator.Random = rand.New(cryptoSource{})
+	return &idMaker{haikunator: generator}
 }
 
 func (m *idMaker) next() string {
@@ -262,10 +288,9 @@ func (m *idMaker) next() string {
 }
 
 // createEndpoint mints an endpoint ID and sends the caller to its page. The ID
-// is the only thing protecting a stream, so it comes from a generator with
-// enough room that guessing one is not a search worth running.
-func createEndpoint(haikuMaker *haikunator.Haikunator) fiber.Handler {
-	ids := &idMaker{haikunator: haikuMaker}
+// is the only thing protecting a stream, so nothing about one ID, or about when
+// the process started, may help predict another.
+func createEndpoint(ids *idMaker) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		endpointID := ids.next()
 		slog.InfoContext(c.Context(), "endpoint created")

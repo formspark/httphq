@@ -45,10 +45,10 @@ curl -X POST -d '{"hello":"world"}' https://httphq.com/to/purple-frog-0691
 GET /api/endpoints/:endpoint/requests?search=&since=
 ```
 
-| Parameter | Notes                                                             |
-| --------- | ----------------------------------------------------------------- |
-| `search`  | Optional. Substring match across headers, query string and body.  |
-| `since`   | Optional RFC 3339 timestamp. Returns only captures newer than it. |
+| Parameter | Notes                                                                                    |
+| --------- | ---------------------------------------------------------------------------------------- |
+| `search`  | Optional. Substring match across headers, query string and body. At most 128 characters. |
+| `since`   | Optional RFC 3339 timestamp. Returns only captures newer than it.                        |
 
 <!-- prettier-ignore -->
 ```jsonc
@@ -65,7 +65,12 @@ size, so a caller can say what a delete-all would affect.
 
 A malformed `since` is a `400` rather than a silently ignored parameter: a
 caller that mistyped one would otherwise be handed its whole history back and
-have no way to tell.
+have no way to tell. A `search` over 128 characters is a `400` too. Both carry
+the reason as `{"error": "..."}`.
+
+A listing that cannot be read, or that takes longer than 5 seconds, is a `503`
+rather than an empty page. Keep the cursor you have and call again; a search
+that keeps timing out needs a shorter term.
 
 ## Polling with the cursor
 

@@ -2,8 +2,10 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -14,24 +16,23 @@ import (
 
 type Request struct {
 	UUID        string         `json:"uuid" gorm:"primaryKey"`
-	EndpointID  string         `json:"endpointId" gorm:"index"`
+	EndpointID  string         `json:"endpointId" gorm:"index:idx_requests_endpoint_id_created_at,priority:1"`
 	IP          string         `json:"ip" gorm:"index"`
 	Method      string         `json:"method"`
 	Path        string         `json:"path"`
 	QueryString string         `json:"queryString"`
 	Body        string         `json:"body"`
-	CreatedAt   time.Time      `json:"createdAt" gorm:"index"`
+	CreatedAt   time.Time      `json:"createdAt" gorm:"index;index:idx_requests_endpoint_id_created_at,priority:2"`
 	Headers     datatypes.JSON `json:"headers"`
 }
 
 var DB *gorm.DB
 
-// logQueryError records a failed query without any of its values. A read
-// answers with a zero value rather than an error: the caller is a request
-// handler that still has to respond, and a capture surface that comes back
-// empty is more use than one that refuses to render. A write also returns its
-// error, because the caller must not tell a sender or a viewer that something
-// was stored or deleted when it was not.
+// logQueryError records a failed query without any of its values. A count
+// answers with zero rather than an error: the caller is a request handler that
+// still has to respond, and the count only describes what it responds with. A
+// write also returns its error, because the caller must not tell a sender or a
+// viewer that something was stored or deleted when it was not.
 func logQueryError(ctx context.Context, result *gorm.DB, message string, attrs ...any) {
 	if result.Error == nil {
 		return
@@ -94,8 +95,91 @@ func CountRequestsForEndpointID(ctx context.Context, endpointID string) int64 {
 	return count
 }
 
+// Page is one window of an endpoint's captures. Matched is how many captures the
+// window covers, including those left out of Requests by the body budget.
+type Page struct {
+	Requests []Request
+	Matched  int
+}
+
+// Window bounds a page: at most Limit captures, whose bodies add up to at most
+// BodyBudget bytes unless the first capture alone exceeds it.
+type Window struct {
+	Limit      int
+	BodyBudget int
+}
+
+// pageEntry is a capture's place in a page, known before its body is loaded.
+type pageEntry struct {
+	UUID      string
+	BodyBytes int
+	Matched   bool
+}
+
 // GetRequestsForEndpointID returns a window of an endpoint's captures. A zero
-// `since` means no cursor.
+// `since` means no cursor. The caller's context bounds the queries, and a
+// listing that fails returns the error: an empty page would move a poller's
+// cursor past captures it was never handed.
+//
+// The window is chosen from body sizes alone and only then loaded, so a page of
+// large captures never has to fit in memory whole. Both reads share one
+// transaction, so a capture deleted in between cannot leave a gap in the page.
+func GetRequestsForEndpointID(
+	ctx context.Context, endpointID string, search string, since time.Time, window Window,
+) (Page, error) {
+	var page Page
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		entries, err := matchingEntries(pageQuery(tx, endpointID, search, since), window.Limit)
+		if err != nil {
+			return err
+		}
+		page.Matched = len(entries)
+		return loadInOrder(tx, uuidsWithinBudget(entries, window.BodyBudget), &page.Requests)
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "get requests failed", "err", err)
+		return Page{}, err
+	}
+	return page, nil
+}
+
+// matchingEntries reads a page query up to its limit of matches.
+func matchingEntries(query *gorm.DB, limit int) ([]pageEntry, error) {
+	rows, err := query.Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	return scanMatching(query, rows, limit)
+}
+
+func scanMatching(query *gorm.DB, rows *sql.Rows, limit int) ([]pageEntry, error) {
+	var entries []pageEntry
+	for len(entries) < limit && rows.Next() {
+		var entry pageEntry
+		if err := query.ScanRows(rows, &entry); err != nil {
+			return nil, err
+		}
+		entries = appendMatched(entries, entry)
+	}
+	return entries, rows.Err()
+}
+
+func appendMatched(entries []pageEntry, entry pageEntry) []pageEntry {
+	if !entry.Matched {
+		return entries
+	}
+	return append(entries, entry)
+}
+
+// pageQuery walks an endpoint's captures in the order a listing hands them out,
+// saying of each whether the search matches it.
+//
+// The match is a column rather than a condition so that the walk can be
+// stopped. The driver heeds a context only between rows, and a condition that
+// nothing meets yields no row until it has read every body. The index over
+// endpoint and time is part of that: without it the walk is sorted first, which
+// evaluates every row before the first one comes back.
 //
 // The ordering flips with the cursor, and that is a correctness rule rather
 // than a preference. A cursored caller reads a stream it intends to consume
@@ -103,27 +187,46 @@ func CountRequestsForEndpointID(ctx context.Context, endpointID string) int64 {
 // page, a burst larger than the limit returns the newest captures, the caller's
 // cursor advances past the rest, and nothing ever goes back for them. ASC hands
 // out the backlog in order and the next call resumes where this page ended.
-func GetRequestsForEndpointID(
-	ctx context.Context, endpointID string, search string, since time.Time, limit int,
-) []Request {
-	var items []Request
-	query := DB.
-		Where(&Request{EndpointID: endpointID}).
-		Where("(? = '' OR (headers LIKE ? OR query_string LIKE ? OR body LIKE ?))",
+func pageQuery(tx *gorm.DB, endpointID string, search string, since time.Time) *gorm.DB {
+	query := tx.Model(&Request{}).
+		// Cast because length counts characters of text, up to the first NUL.
+		Select("uuid, length(CAST(body AS BLOB)) AS body_bytes, "+
+			"(? = '' OR headers LIKE ? OR query_string LIKE ? OR body LIKE ?) AS matched",
 			search, "%"+search+"%", "%"+search+"%", "%"+search+"%").
-		Limit(limit)
+		Where(&Request{EndpointID: endpointID})
 
 	if since.IsZero() {
-		query = query.Order("created_at DESC")
-	} else {
-		// UTC to match how CreateRequest stores the column. A bound value keeps
-		// whatever zone it arrives in, and the comparison is textual.
-		query = query.Where("created_at > ?", since.UTC()).Order("created_at ASC")
+		return query.Order("created_at DESC")
 	}
+	// UTC to match how CreateRequest stores the column. A bound value keeps
+	// whatever zone it arrives in, and the comparison is textual.
+	return query.Where("created_at > ?", since.UTC()).Order("created_at ASC")
+}
 
-	result := query.Find(&items)
-	logQueryError(ctx, result, "get requests failed")
-	return items
+// uuidsWithinBudget names the longest prefix of a page whose bodies fit the
+// budget, and never less than the first capture.
+func uuidsWithinBudget(entries []pageEntry, budget int) []string {
+	uuids := make([]string, 0, len(entries))
+	used := 0
+	for i, entry := range entries {
+		used += entry.BodyBytes
+		if i > 0 && used > budget {
+			break
+		}
+		uuids = append(uuids, entry.UUID)
+	}
+	return uuids
+}
+
+// loadInOrder reads the named captures into items, in the order they are named.
+func loadInOrder(tx *gorm.DB, uuids []string, items *[]Request) error {
+	if err := tx.Where("uuid IN ?", uuids).Find(items).Error; err != nil {
+		return err
+	}
+	slices.SortFunc(*items, func(a, b Request) int {
+		return slices.Index(uuids, a.UUID) - slices.Index(uuids, b.UUID)
+	})
+	return nil
 }
 
 // CreateRequest stores a capture, stamping it if the caller did not.

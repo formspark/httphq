@@ -37,7 +37,9 @@ func storeCapture(t *testing.T, endpointID, uuid string, createdAt time.Time) {
 // is the socket registry being asked.
 func storedUUIDs(ctx context.Context, endpointID string) []string {
 	var uuids []string
-	for _, request := range database.GetRequestsForEndpointID(ctx, endpointID, "", time.Time{}, 10) {
+	page, _ := database.GetRequestsForEndpointID(ctx, endpointID, "", time.Time{},
+		database.Window{Limit: 10, BodyBudget: bodyLimit})
+	for _, request := range page.Requests {
 		uuids = append(uuids, request.UUID)
 	}
 	return uuids

@@ -2,14 +2,21 @@ package main
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 
 	"httphq/src/database"
 )
@@ -271,6 +278,163 @@ func TestHandleListRequestsBudget(t *testing.T) {
 
 		assert.Len(t, listing.Requests, 3)
 		assert.False(t, listing.HasMore)
+	})
+}
+
+// wholePage loads every capture a page could cover, bodies included, and only
+// then cuts it. It is the plain reading of the listing's rules, too heavy to
+// serve, that the served page has to match.
+func wholePage(t *testing.T, id, search string, since time.Time) (page []database.Request, hasMore bool) {
+	t.Helper()
+	pattern := "%" + search + "%"
+	query := database.DB.Limit(requestPageSize).
+		Where("endpoint_id = ? AND (headers LIKE ? OR query_string LIKE ? OR body LIKE ?)",
+			id, pattern, pattern, pattern)
+	if since.IsZero() {
+		query = query.Order("created_at DESC")
+	} else {
+		query = query.Where("created_at > ?", since).Order("created_at ASC")
+	}
+	var stored []database.Request
+	require.NoError(t, query.Find(&stored).Error)
+	page = withinBudget(stored)
+	return page, len(stored) == requestPageSize || len(page) < len(stored)
+}
+
+// storeBodies stores one capture per body, one second apart from base.
+func storeBodies(t *testing.T, base time.Time, bodies []string) string {
+	t.Helper()
+	id := endpointID(t)
+	for i, body := range bodies {
+		require.NoError(t, database.CreateRequest(t.Context(), &database.Request{
+			UUID:       id + "-" + strconv.Itoa(i),
+			EndpointID: id,
+			Body:       body,
+			Headers:    datatypes.JSON(`{"Host":"example.com"}`),
+			CreatedAt:  base.Add(time.Duration(i) * time.Second),
+		}))
+	}
+	return id
+}
+
+// repeatBody is a body of n bytes, or just under where unit does not divide it.
+func repeatBody(unit string, n int) string {
+	return strings.Repeat(unit, n/len(unit))
+}
+
+// mixedBodies is more than a page of bodies of every kind that JSON encodes
+// differently, at varied sizes.
+func mixedBodies() []string {
+	// Fixed seed, so a failure repeats.
+	random := rand.New(rand.NewPCG(1, 2))
+	units := []string{"a", "<", "é", "\x00", "\xff", "\n", "\u2028", `"`}
+	bodies := make([]string, requestPageSize+20)
+	for i := range bodies {
+		bodies[i] = repeatBody(units[i%len(units)], random.IntN(50<<10))
+	}
+	return bodies
+}
+
+// The database picks a page by stored size and the handler cuts it by encoded
+// size. Whatever the bodies, the outcome has to be the page the encoded budget
+// alone would give.
+func TestHandleListRequestsMatchesTheWholePage(t *testing.T) {
+	const mib = 1 << 20
+	endpoints := map[string][]string{
+		"nothing":                       {},
+		"empty bodies past a full page": make([]string, requestPageSize+2),
+		"exactly a full page":           make([]string, requestPageSize),
+		"plain bodies around the budget": {
+			repeatBody("a", mib), repeatBody("a", mib), repeatBody("a", mib), repeatBody("a", mib-2000),
+			repeatBody("a", 100), repeatBody("a", mib),
+		},
+		"bodies that grow when encoded": {
+			repeatBody("<", mib), "small", repeatBody("\x00", mib/2), repeatBody("\xff", mib/4), "small",
+		},
+		"mixed sizes and characters": mixedBodies(),
+	}
+	base := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+	// No cursor, then one before, just after and well after the first capture.
+	cursors := []time.Time{{}, base.Add(-time.Second), base.Add(time.Second), base.Add(90 * time.Second)}
+
+	for name, bodies := range endpoints {
+		t.Run(name, func(t *testing.T) {
+			id := storeBodies(t, base, bodies)
+			for _, since := range cursors {
+				// Everything, some bodies, and every capture through its headers.
+				for _, search := range []string{"", "aaaa", "example.com"} {
+					assertServesWholePage(t, id, search, since)
+				}
+			}
+		})
+	}
+}
+
+func assertServesWholePage(t *testing.T, id, search string, since time.Time) {
+	t.Helper()
+	cursor := ""
+	if !since.IsZero() {
+		cursor = since.Format(time.RFC3339Nano)
+	}
+	page, hasMore := wholePage(t, id, search, since)
+	// Through JSON, as the served page went, which replaces bytes that are not
+	// UTF-8.
+	encoded, err := json.Marshal(page)
+	require.NoError(t, err)
+	var want []database.Request
+	require.NoError(t, json.Unmarshal(encoded, &want))
+
+	listing := listRequests(t, id, search, cursor)
+
+	assert.Equal(t, hasMore, listing.HasMore, "search %q since %q", search, cursor)
+	// Not assert.Equal, which would print megabytes of bodies.
+	assert.True(t, reflect.DeepEqual(want, listing.Requests), "search %q since %q", search, cursor)
+}
+
+func TestHandleListRequestsSearchLimit(t *testing.T) {
+	search := func(t *testing.T, term string) *http.Response {
+		t.Helper()
+		return get(t, "/api/endpoints/"+endpointID(t)+"/requests?search="+url.QueryEscape(term))
+	}
+
+	t.Run("a term at the limit is searched, counted in characters", func(t *testing.T) {
+		assert.Equal(t, http.StatusOK, search(t, strings.Repeat("é", searchLimit)).StatusCode)
+	})
+
+	t.Run("a longer term is refused with the limit", func(t *testing.T) {
+		response := search(t, strings.Repeat("a", searchLimit+1))
+
+		assert.Equal(t, http.StatusBadRequest, response.StatusCode)
+		assert.JSONEq(t, `{"error":"search must be at most 128 characters"}`, bodyOf(t, response))
+	})
+}
+
+func TestHandleListRequestsFailure(t *testing.T) {
+	// An empty page with a fresh cursor would read as "nothing new", and a
+	// poller would move past captures it was never handed.
+	t.Run("a listing the store could not read answers 503", func(t *testing.T) {
+		brokenStore(t)
+
+		response := get(t, "/api/endpoints/"+endpointID(t)+"/requests")
+
+		assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
+	})
+
+	t.Run("a search that runs past the timeout is stopped and answers 503", func(t *testing.T) {
+		captureLogs(t)
+		// Many small bodies rather than a few large ones: the query stops between
+		// captures, and under -race comparing one large body outlasts the timeout.
+		id := storeBodies(t, time.Now(), slices.Repeat([]string{repeatBody("a", bodyLimit/16)}, 1280))
+		term := strings.Repeat("a", searchLimit-1) + "b"
+		start := time.Now()
+
+		response, err := application(t).Test(
+			httptest.NewRequest(http.MethodGet, "/api/endpoints/"+id+"/requests?search="+term, nil),
+			fiber.TestConfig{Timeout: time.Minute})
+
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
+		assert.Less(t, time.Since(start), 3*listingTimeout, "the query has to stop, not only the answer")
 	})
 }
 
